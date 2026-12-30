@@ -2,10 +2,23 @@ require('dotenv').config();
 const QR = require('qrcode');
 const express = require('express'), http = require('http'), crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const db = require('mysql2/promise').createPool({ host: process.env.DB_HOST, user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD, database: process.env.DB_NAME, port: +(process.env.DB_PORT || 3306),
-  connectionLimit: 3,
-  ssl: process.env.DB_SSL === 'true' ? (process.env.DB_CA ? { ca: process.env.DB_CA.replace(/\\n/g, '\n') } : {}) : undefined });
+const db = require('mysql2/promise').createPool({
+    host: process.env.DB_HOST,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME,
+    port: +(process.env.DB_PORT || 3306),
+
+    connectionLimit: 3,
+
+    ssl: process.env.DB_SSL === 'true'
+        ? (process.env.DB_CA
+            ? { ca: process.env.DB_CA.replace(/\\n/g, '\n') }
+            : {})
+        : undefined,
+
+    allowPublicKeyRetrieval: true
+});
 const { STAFF_PIN, PORT = 3000, TABLES = 10 } = process.env;
 if (!STAFF_PIN) throw new Error('Set STAFF_PIN in .env');
 
@@ -71,16 +84,21 @@ const phonepeOn = !!(E.PHONEPE_CLIENT_ID && E.PHONEPE_CLIENT_SECRET && E.PHONEPE
 let tok;
 async function ppToken() {
   if (tok && tok.expires_at > Date.now() / 1000 + 60) return tok.access_token;
-  const r = await fetch(E.PHONEPE_AUTH_URL, { method: 'POST', body: new URLSearchParams({
-    client_id: E.PHONEPE_CLIENT_ID, client_secret: E.PHONEPE_CLIENT_SECRET,
-    client_version: E.PHONEPE_CLIENT_VERSION, grant_type: 'client_credentials' }) });
+  const r = await fetch(E.PHONEPE_AUTH_URL, {
+    method: 'POST', body: new URLSearchParams({
+      client_id: E.PHONEPE_CLIENT_ID, client_secret: E.PHONEPE_CLIENT_SECRET,
+      client_version: E.PHONEPE_CLIENT_VERSION, grant_type: 'client_credentials'
+    })
+  });
   if (!r.ok) throw new Error('PhonePe auth failed ' + r.status);
   tok = await r.json(); return tok.access_token;
 }
 async function pp(path, body) {
-  const r = await fetch(E.PHONEPE_PG_URL + path, { method: body ? 'POST' : 'GET',
+  const r = await fetch(E.PHONEPE_PG_URL + path, {
+    method: body ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json', Authorization: 'O-Bearer ' + await ppToken() },
-    body: body && JSON.stringify(body) });
+    body: body && JSON.stringify(body)
+  });
   const data = await r.json();
   if (!r.ok) throw new Error(data.message || 'PhonePe error');
   return data;
@@ -127,8 +145,10 @@ app.post('/api/phonepe/pay', guest(async (req, res, s) => {
   // don't charge twice if an earlier attempt already went through
   if (await syncPayment(o.id)) { notify(s.token); return res.status(400).json({ error: 'Already paid. Refresh this page.' }); }
   const pgId = `QR-${o.id}-${Date.now()}`;
-  const data = await pp('/checkout/v2/pay', { merchantOrderId: pgId, amount: Math.round(o.total * 100),
-    paymentFlow: { type: 'PG_CHECKOUT', merchantUrls: { redirectUrl: `${E.BASE_URL}/payment.html?order=${o.id}&back=1` } } });
+  const data = await pp('/checkout/v2/pay', {
+    merchantOrderId: pgId, amount: Math.round(o.total * 100),
+    paymentFlow: { type: 'PG_CHECKOUT', merchantUrls: { redirectUrl: `${E.BASE_URL}/payment.html?order=${o.id}&back=1` } }
+  });
   await q('UPDATE orders SET pg_id=?, pay_method=? WHERE id=?', [pgId, 'upi', o.id]);
   res.json({ url: data.redirectUrl });
 }));

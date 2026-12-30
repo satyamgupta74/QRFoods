@@ -7,7 +7,9 @@ async function api(url, body, headers = {}) {
   return data;
 }
 function live(hello, refresh) { // auto-reconnecting socket
-  const ws = new WebSocket(location.origin.replace('http', 'ws'));
+  // Vercel may run several copies of the server, so also re-check every 10 seconds
+  live.timer ||= setInterval(refresh, 10000);
+  const ws = new WebSocket(location.origin.replace('http', 'ws') + '/ws');
   ws.onopen = () => { ws.send(hello); refresh(); };
   ws.onmessage = refresh;
   ws.onclose = () => setTimeout(() => live(hello, refresh), 2000);

@@ -4,7 +4,8 @@ const express = require('express'), http = require('http'), crypto = require('cr
 const { WebSocketServer } = require('ws');
 const db = require('mysql2/promise').createPool({ host: process.env.DB_HOST, user: process.env.DB_USER,
   password: process.env.DB_PASSWORD, database: process.env.DB_NAME, port: +(process.env.DB_PORT || 3306),
-  ssl: process.env.DB_SSL === 'true' ? {} : undefined });
+  connectionLimit: 3,
+  ssl: process.env.DB_SSL === 'true' ? (process.env.DB_CA ? { ca: process.env.DB_CA.replace(/\\n/g, '\n') } : {}) : undefined });
 const { STAFF_PIN, PORT = 3000, TABLES = 10 } = process.env;
 if (!STAFF_PIN) throw new Error('Set STAFF_PIN in .env');
 
@@ -183,4 +184,6 @@ app.post('/api/staff/done', staff(async (req, res) => {
   notify(r.token); res.json({ ok: true });
 }));
 
-server.listen(PORT, () => console.log('Running on port ' + PORT));
+// Vercel uses the exported server; elsewhere we listen ourselves
+if (!process.env.VERCEL) server.listen(PORT, () => console.log('Running on port ' + PORT));
+module.exports = server;

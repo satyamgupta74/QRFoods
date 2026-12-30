@@ -3,12 +3,13 @@ const QR = require('qrcode');
 const express = require('express'), http = require('http'), crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const db = require('mysql2/promise').createPool({ host: process.env.DB_HOST, user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD, database: process.env.DB_NAME });
+  password: process.env.DB_PASSWORD, database: process.env.DB_NAME, port: +(process.env.DB_PORT || 3306),
+  ssl: process.env.DB_SSL === 'true' ? {} : undefined });
 const { STAFF_PIN, PORT = 3000, TABLES = 10 } = process.env;
 if (!STAFF_PIN) throw new Error('Set STAFF_PIN in .env');
 
 const app = express(), server = http.createServer(app), wss = new WebSocketServer({ server });
-app.use(express.json(), express.static('public'));
+app.use(express.json(), express.static(require('path').join(__dirname, 'public')));
 
 // Sockets only say "something changed"; clients then re-read over the API.
 wss.on('connection', ws => ws.on('message', m => {

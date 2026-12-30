@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kitchen</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link href="style.css" rel="stylesheet"></head><body>
+<nav class="navbar navbar-dark px-3"><span class="navbar-brand">Kitchen and waiters</span></nav>
+<main class="container py-3"><div id="reqs"></div><div id="orders" class="row g-3"></div></main>
+<script src="common.js"></script><script>
+const pin = prompt('Staff PIN') || '', auth = { 'x-pin': pin };
+const next = { Received: 'Preparing', Preparing: 'Ready', Ready: 'Served' };
+async function load() {
+  try {
+    const d = await api('/api/staff', null, auth);
+    $('reqs').innerHTML = d.requests.map(r => `<div class="alert alert-warning d-flex justify-content-between">Table ${r.table_no}: ${r.type === 'bill' ? 'bill requested' : 'waiter needed'}
+      <button class="btn btn-dark btn-sm" data-done="${r.id}">${r.type === 'bill' ? 'Mark paid' : 'Done'}</button></div>`).join('');
+    $('orders').innerHTML = d.orders.filter(o => o.status !== 'Served' || !o.paid).map(o => `<div class="col-md-4"><div class="panel p-3 rounded">
+      <h2 class="h5">Table ${o.table_no}, order #${o.id}</h2><small>${esc(o.name)} ${esc(o.phone)}</small>
+      <ul>${o.items.map(i => `<li>${i.qty} × ${esc(i.name)}</li>`).join('')}</ul><p>${esc(o.note)}</p>
+      <p><b>${o.paid ? 'Paid' : o.pay_method === 'upi' ? 'UPI: check payment received' : o.pay_method === 'counter' ? 'Pay at counter' : 'Payment not chosen'}</b></p>
+      ${o.paid ? '' : `<button class="btn btn-outline-light btn-sm w-100 mb-2" data-paid="${o.id}">Mark paid</button>`}
+      ${next[o.status] ? `<button class="btn btn-success w-100" data-id="${o.id}" data-status="${next[o.status]}">Mark ${next[o.status].toLowerCase()}</button>` : ''}</div></div>`).join('') || '<p>No pending orders.</p>';
+  } catch (e) { alert(e.message); }
+}
+document.onclick = async e => {
+  const { id, status, done, paid } = e.target.dataset;
+  if (paid) await api('/api/staff/paid', { id: +paid }, auth);
+  if (status) await api('/api/staff/status', { id: +id, status }, auth);
+  if (done) await api('/api/staff/done', { id: +done }, auth);
+};
+live('staff:' + pin, load);
+</script></body></html>

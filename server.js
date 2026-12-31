@@ -9,6 +9,7 @@ const db = require('mysql2/promise').createPool({
     database: process.env.DB_NAME,
     port: +(process.env.DB_PORT || 3306),
 
+    
     connectionLimit: 3,
 
     ssl: process.env.DB_SSL === 'true'
@@ -23,7 +24,7 @@ const { STAFF_PIN, PORT = 3000, TABLES = 10 } = process.env;
 if (!STAFF_PIN) throw new Error('Set STAFF_PIN in .env');
 
 const app = express(), server = http.createServer(app), wss = new WebSocketServer({ server });
-app.use(express.json(), express.static(require('path').join(__dirname, 'public')));
+app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf.toString(); } }), express.static(require('path').join(__dirname, 'public')));
 
 // Sockets only say "something changed"; clients then re-read over the API.
 wss.on('connection', ws => ws.on('message', m => {
@@ -78,37 +79,30 @@ app.post('/api/orders', guest(async (req, res, s) => {
   notify(s.token); res.json({ ok: true, id: orderId });
 }));
 
-// PhonePe Payment Gateway (switched off until the keys are filled in .env)
+// Cashfree Payment Gateway (switched off until the keys are filled in .env)
 const E = process.env;
-const phonepeOn = !!(E.PHONEPE_CLIENT_ID && E.PHONEPE_CLIENT_SECRET && E.PHONEPE_CLIENT_VERSION && E.PHONEPE_AUTH_URL && E.PHONEPE_PG_URL);
-let tok;
-async function ppToken() {
-  if (tok && tok.expires_at > Date.now() / 1000 + 60) return tok.access_token;
-  const r = await fetch(E.PHONEPE_AUTH_URL, {
-    method: 'POST', body: new URLSearchParams({
-      client_id: E.PHONEPE_CLIENT_ID, client_secret: E.PHONEPE_CLIENT_SECRET,
-      client_version: E.PHONEPE_CLIENT_VERSION, grant_type: 'client_credentials'
-    })
-  });
-  if (!r.ok) throw new Error('PhonePe auth failed ' + r.status);
-  tok = await r.json(); return tok.access_token;
-}
-async function pp(path, body) {
-  const r = await fetch(E.PHONEPE_PG_URL + path, {
+const cashfreeOn = !!(E.CASHFREE_CLIENT_ID && E.CASHFREE_CLIENT_SECRET);
+const cfMode = E.CASHFREE_ENV === 'production' ? 'production' : 'sandbox';
+const cfUrl = cfMode === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
+async function cf(path, body) {
+  const r = await fetch(cfUrl + path, {
     method: body ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json', Authorization: 'O-Bearer ' + await ppToken() },
+    headers: {
+      'Content-Type': 'application/json', 'x-api-version': '2025-01-01',
+      'x-client-id': E.CASHFREE_CLIENT_ID, 'x-client-secret': E.CASHFREE_CLIENT_SECRET
+    },
     body: body && JSON.stringify(body)
   });
   const data = await r.json();
-  if (!r.ok) throw new Error(data.message || 'PhonePe error');
+  if (!r.ok) throw new Error('Cashfree ' + r.status + ': ' + data.message);
   return data;
 }
-// Ask PhonePe for the latest attempt's status; returns true once paid
+// Ask Cashfree for the latest attempt's status; returns true once paid
 async function syncPayment(id) {
   const [row] = await q('SELECT pg_id FROM orders WHERE id=?', [id]);
-  if (!row?.pg_id) return false;
-  const { state } = await pp(`/checkout/v2/order/${row.pg_id}/status`);
-  if (state !== 'COMPLETED') return false;
+  if (!row?.pg_id?.startsWith('QR-')) return false;
+  const { order_status } = await cf(`/orders/${row.pg_id}`);
+  if (order_status !== 'PAID') return false;
   await q('UPDATE orders SET paid=1 WHERE id=?', [id]);
   return true;
 }
@@ -120,13 +114,13 @@ const findOrder = async (id, s) => (await q(`SELECT o.id,o.paid,o.pay_method,SUM
 app.get('/api/payment/:id', guest(async (req, res, s) => {
   const o = await findOrder(req.params.id, s);
   if (!o) return res.status(404).json({ error: 'Order not found' });
-  if (phonepeOn && !o.paid) {
+  if (cashfreeOn && !o.paid) {
     try { if (await syncPayment(o.id)) { o.paid = 1; notify(s.token); } }
     catch (e) { console.error(e.message); }
   }
   const { UPI_ID, UPI_NAME = 'Restaurant' } = process.env;
   const link = UPI_ID && `upi://pay?pa=${encodeURIComponent(UPI_ID).replace('%40', '@')}&pn=${encodeURIComponent(UPI_NAME)}&am=${Number(o.total).toFixed(2)}&cu=INR&tn=${encodeURIComponent('Order ' + o.id)}`;
-  res.json({ ...o, phonepe: phonepeOn, total: Number(o.total), upi: link ? { id: UPI_ID, link, qr: await QR.toDataURL(link, { width: 260 }) } : null });
+  res.json({ ...o, cashfree: cashfreeOn, total: Number(o.total), upi: link ? { id: UPI_ID, link, qr: await QR.toDataURL(link, { width: 260 }) } : null });
 }));
 
 app.post('/api/pay', guest(async (req, res, s) => {
@@ -138,27 +132,33 @@ app.post('/api/pay', guest(async (req, res, s) => {
   notify(s.token); res.json({ ok: true });
 }));
 
-app.post('/api/phonepe/pay', guest(async (req, res, s) => {
-  if (!phonepeOn) return res.status(400).json({ error: 'Online payment is not set up' });
+app.post('/api/cashfree/pay', guest(async (req, res, s) => {
+  if (!cashfreeOn) return res.status(400).json({ error: 'Online payment is not set up' });
   const o = await findOrder(req.body.id, s);
   if (!o || o.paid) return res.status(400).json({ error: 'Nothing to pay' });
   // don't charge twice if an earlier attempt already went through
   if (await syncPayment(o.id)) { notify(s.token); return res.status(400).json({ error: 'Already paid. Refresh this page.' }); }
   const pgId = `QR-${o.id}-${Date.now()}`;
-  const data = await pp('/checkout/v2/pay', {
-    merchantOrderId: pgId, amount: Math.round(o.total * 100),
-    paymentFlow: { type: 'PG_CHECKOUT', merchantUrls: { redirectUrl: `${E.BASE_URL}/payment.html?order=${o.id}&back=1` } }
+  const data = await cf('/orders', {
+    order_id: pgId, order_amount: Number(Number(o.total).toFixed(2)), order_currency: 'INR',
+    customer_details: { customer_id: `session_${s.id}`, customer_phone: s.phone },
+    order_meta: {
+      return_url: `${E.BASE_URL}/payment.html?order=${o.id}&back=1`,
+      // webhooks need a public https address, so skipped on localhost / LAN
+      ...(E.BASE_URL?.startsWith('https://') && { notify_url: `${E.BASE_URL}/api/cashfree/webhook` })
+    }
   });
   await q('UPDATE orders SET pg_id=?, pay_method=? WHERE id=?', [pgId, 'upi', o.id]);
-  res.json({ url: data.redirectUrl });
+  res.json({ sessionId: data.payment_session_id, mode: cfMode });
 }));
 
-app.post('/api/phonepe/webhook', run(async (req, res) => {
-  const expected = crypto.createHash('sha256').update(`${E.PHONEPE_WH_USER}:${E.PHONEPE_WH_PASS}`).digest('hex');
-  if (!E.PHONEPE_WH_USER || !E.PHONEPE_WH_PASS || req.get('authorization') !== expected) return res.sendStatus(401);
-  const { event, payload } = req.body;
-  if (event === 'checkout.order.completed' && payload?.state === 'COMPLETED') {
-    const id = Number(String(payload.merchantOrderId).split('-')[1]);
+app.post('/api/cashfree/webhook', run(async (req, res) => {
+  const expected = crypto.createHmac('sha256', E.CASHFREE_CLIENT_SECRET || '')
+    .update((req.get('x-webhook-timestamp') || '') + (req.rawBody || '')).digest('base64');
+  if (!cashfreeOn || req.get('x-webhook-signature') !== expected) return res.sendStatus(401);
+  const { type, data } = req.body;
+  if (type === 'PAYMENT_SUCCESS_WEBHOOK' && data?.payment?.payment_status === 'SUCCESS') {
+    const id = Number(String(data.order.order_id).split('-')[1]);
     await q('UPDATE orders SET paid=1 WHERE id=?', [id]);
     const [s] = await q('SELECT token FROM sessions s JOIN orders o ON o.session_id=s.id WHERE o.id=?', [id]);
     notify(s?.token);
